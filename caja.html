@@ -731,7 +731,7 @@
 
         <sc-if value="{{ repOn }}" hint-placeholder-val="{{ false }}">
           <div style="display:flex; flex-direction:column; gap:14px">
-            <p style="margin:0; font-size:13px; font-weight:600; color:#4A4A4A; line-height:1.4">Lo comprado en el súper y lo pedido a cocina, separado por el local que lo pidió. Marca cada cosa al entregarla.</p>
+            <p style="margin:0; font-size:13px; font-weight:600; color:#4A4A4A; line-height:1.4">Lo comprado en el súper y lo pedido a cocina, separado por el local que lo pidió. Marca cada cosa al entregarla y cierra el reparto al final de cada turno: lo que no marques se queda aquí como pendiente.</p>
             <sc-if value="{{ hayRepMsg }}" hint-placeholder-val="{{ false }}"><p style="margin:0; font-size:15px; font-weight:800; color:#111111">{{ repMsg }}</p></sc-if>
             <sc-if value="{{ repCargando }}" hint-placeholder-val="{{ true }}"><p style="margin:0; font-size:15px; font-weight:600; color:#4A4A4A">Cargando…</p></sc-if>
             <sc-for list="{{ repSedes }}" as="rs" hint-placeholder-count="1">
@@ -765,6 +765,9 @@
                 </sc-for>
                 <sc-if value="{{ rs.hayFaltan }}" hint-placeholder-val="{{ false }}">
                   <p style="margin:0; font-size:13px; font-weight:700; color:#4A4A4A; line-height:1.4">{{ rs.faltanTxt }}</p>
+                </sc-if>
+                <sc-if value="{{ rs.hayMarcarTodo }}" hint-placeholder-val="{{ false }}">
+                  <button type="button" onClick="{{ rs.marcarTodo }}" disabled="{{ rs.marcarTodoDis }}" style="font-size:15px; font-weight:900; text-transform:uppercase; background:#FFFFFF; color:#111111; border:2px solid #111111; padding:12px; border-radius:10px; min-height:52px">{{ rs.marcarTodoTxt }}</button>
                 </sc-if>
                 <sc-if value="{{ rs.hayItems }}" hint-placeholder-val="{{ true }}">
                   <div style="display:flex; flex-direction:column; gap:6px">
@@ -1155,6 +1158,19 @@ class Component extends DCLogic {
     this.setState(s => ({ stRep: Object.assign({}, s.stRep, { compras: upd(s.stRep && s.stRep.compras), produccion: upd(s.stRep && s.stRep.produccion) }), stRepOk: null }));
     try { await this._rpc('mb_reparto_marcar', { p_tipo: r.tipo, p_id: r.tipo === 'compra' ? r.item_id : r.id, p_sede: r.sede, p_on: on }); }
     catch (e) { this.setState({ stErr: e.message }); this._cargarReparto(); }
+  }
+  async _repMarcarVarios(filas, on) {
+    const quien = (this.state.yo && this.state.yo.nombre) || '';
+    const lista = (filas || []).filter(r => !!r.entregado !== on);
+    if (!lista.length) return;
+    const same = (y) => lista.some(r => y.tipo === r.tipo && y.sede === r.sede && (r.tipo === 'compra' ? y.item_id === r.item_id : y.id === r.id));
+    const upd = (L) => (L || []).map(y => same(y) ? Object.assign({}, y, { entregado: on, entregado_quien: on ? quien : null }) : y);
+    this.setState(s => ({ stRep: Object.assign({}, s.stRep, { compras: upd(s.stRep && s.stRep.compras), produccion: upd(s.stRep && s.stRep.produccion) }), stRepOk: null }));
+    try {
+      for (let i = 0; i < lista.length; i += 8) {
+        await Promise.all(lista.slice(i, i + 8).map(r => this._rpc('mb_reparto_marcar', { p_tipo: r.tipo, p_id: r.tipo === 'compra' ? r.item_id : r.id, p_sede: r.sede, p_on: on })));
+      }
+    } catch (e) { this.setState({ stErr: e.message }); this._cargarReparto(); }
   }
   async _repCerrar(sede) {
     if (this.state.stRepOk !== sede) return this.setState({ stRepOk: sede, stRepMsg: '' });
@@ -1903,15 +1919,25 @@ p|Aromatizante|1`;
     const repSedes = !esRep || !R ? [] : (stTodo ? ['mocka', 'mockabox'] : [stSede]).filter(Boolean).map(sd => {
       const gi = (n) => this._stGrupos.indexOf(this._stGrupo(n));
       const rows = (R.compras || []).concat(R.produccion || []).filter(r => r.sede === sd);
-      const mk = (r) => ({
-        nombre: r.nombre, cant: fN(r.cantidad), on: !!r.entregado, pend: !!r.pendiente && !r.entregado,
-        nota: r.nota || '', hayNota: !!r.nota,
-        quien: r.entregado && r.entregado_quien ? 'Entregado · lo marcó ' + String(r.entregado_quien).split(' ')[0] : '', hayQuien: !!(r.entregado && r.entregado_quien),
-        ckBg: r.entregado ? '#111111' : '#FFFFFF', ckTick: r.entregado ? '✓' : '', deco: r.entregado ? 'line-through' : 'none', fg: r.entregado ? '#4A4A4A' : '#111111',
-        toggle: () => this._repMarcar(r)
-      });
+      const mk = (g) => {
+        const r = g.filas[0], cant = g.filas.reduce((t, y) => t + Number(y.cantidad || 0), 0);
+        const notas = g.filas.map(y => y.nota).filter((x, i, A) => x && A.indexOf(x) === i).join(' · ');
+        return {
+          nombre: r.nombre, cant: fN(cant),
+          on: !!r.entregado, pend: !!r.pendiente && !r.entregado,
+          nota: notas, hayNota: !!notas,
+          quien: r.entregado && r.entregado_quien ? 'Entregado · lo marcó ' + String(r.entregado_quien).split(' ')[0] : '', hayQuien: !!(r.entregado && r.entregado_quien),
+          ckBg: r.entregado ? '#111111' : '#FFFFFF', ckTick: r.entregado ? '✓' : '', deco: r.entregado ? 'line-through' : 'none', fg: r.entregado ? '#4A4A4A' : '#111111',
+          toggle: () => g.filas.length > 1 ? this._repMarcarVarios(g.filas, !r.entregado) : this._repMarcar(r)
+        };
+      };
+      const juntar = (L) => {
+        const m = {}, out = [];
+        L.forEach(r => { const k = r.tipo + '|' + String(r.nombre).toLowerCase() + '|' + (r.entregado ? 1 : 0) + '|' + (r.pendiente ? 1 : 0); if (!m[k]) { m[k] = { filas: [], nombre: r.nombre, pendiente: !!r.pendiente }; out.push(m[k]); } m[k].filas.push(r); });
+        return out;
+      };
       const orden = (a, b) => (b.pendiente ? 1 : 0) - (a.pendiente ? 1 : 0) || gi(a.nombre) - gi(b.nombre) || String(a.nombre).localeCompare(String(b.nombre));
-      const grupos = [['compra', 'Compras'], ['produccion', 'Producción']].map(([t, titulo]) => ({ titulo, items: rows.filter(r => r.tipo === t).sort(orden).map(mk) })).filter(g => g.items.length);
+      const grupos = [['compra', 'Compras'], ['produccion', 'Producción']].map(([t, titulo]) => ({ titulo, items: juntar(rows.filter(r => r.tipo === t)).sort(orden).map(mk) })).filter(g => g.items.length);
       const n = rows.filter(r => r.entregado).length, falta = rows.length - n;
       const c = (R.cierres || []).find(x => x.sede === sd);
       const faltan = (s.stock || []).filter(x => x.lista === 'compras' && (x.partes || []).some(p => p.sede === sd && !p.comprado)).length;
@@ -1921,8 +1947,10 @@ p|Aromatizante|1`;
         prog: n === rows.length ? 'Todo entregado ✓ (' + n + ')' : 'Entregado ' + n + ' de ' + rows.length,
         hayUlt: !!c, ult: c ? 'Último cierre: ' + new Date(c.creado).toLocaleString('es-EC', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + (c.quien ? ' · ' + String(c.quien).split(' ')[0] : '') : '',
         hayFaltan: faltan > 0, faltanTxt: faltan + (faltan === 1 ? ' producto de la lista aún no está comprado' : ' productos de la lista aún no están comprados') + '. Aparecen aquí al marcarlos en el checklist.',
+        hayMarcarTodo: falta > 0, marcarTodoTxt: 'Marcar todo como entregado (' + falta + ')',
+        marcarTodo: () => this._repMarcarVarios(rows, true), marcarTodoDis: !!s.busy,
         cerrar: () => this._repCerrar(sd), cerrarDis: !!s.busy || n === 0,
-        cerrarTxt: n === 0 ? 'Marca lo entregado para cerrar' : ok ? '¿Seguro? Toca otra vez para cerrar' : 'Cerrar reparto (' + n + ')',
+        cerrarTxt: n === 0 ? 'Marca lo entregado para cerrar' : ok ? (falta > 0 ? '¿Seguro? Quedan ' + falta + ' sin marcar. Toca otra vez' : '¿Seguro? Toca otra vez para cerrar') : 'Cerrar reparto (' + n + ')',
         cerrarBg: n === 0 ? '#FFFFFF' : '#D9342C', cerrarFg: n === 0 ? '#BDBDBD' : '#FFFFFF', cerrarBorde: n === 0 ? '#E2E0DC' : '#D9342C',
         cerrarAyuda: falta > 0 ? 'Lo entregado sale de la lista. ' + falta + (falta === 1 ? ' sin marcar pasa' : ' sin marcar pasan') + ' al siguiente reparto como pendiente.' : 'Lo entregado sale de la lista.'
       };
